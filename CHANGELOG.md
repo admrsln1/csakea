@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.03
+- Replace body anchors with two selectable modes: full CSAK candle high/low (default), or swing extreme to CSAK directional wick.
+- Swing uses signal candle plus 10 preceding closed candles by default (configurable); no future bars or pivot confirmation.
+- Chart Fibonacci and order TP/SL share the same anchors. KYP 1.618 and Invalid -0.618 unchanged.
+- Entry and trailing rules unchanged. Compilation/backtest pending.
+
 ## v1.02
 - Optional trailing stop on every tick, default enabled.
 - Trigger at 1000 points, trail 200 points behind executable price (nominal initial lock 800 points).
