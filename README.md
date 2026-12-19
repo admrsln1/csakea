@@ -6,4 +6,6 @@ Compile in MetaEditor and test in Strategy Tester/demo before live use. Compilat
 
 Trailing stop defaults: enabled, start 1000 points, distance 200 points.
 
-Fibonacci modes: FIBO_CANDLE (default, full wick range) or FIBO_SWING (signal plus InpSwingLookback preceding closed candles, default 10).
+Fibonacci modes: FIBO_HIGH_LOW=0 (default), FIBO_SWING=1 (signal plus InpSwingLookback preceding closed candles, default 10), FIBO_BODY=2 (open/close).
+
+ v1.03 revision: added FIBO_BODY=2; retained numeric settings 0=high/low and 1=swing for compatibility. Compile/backtest pending.
