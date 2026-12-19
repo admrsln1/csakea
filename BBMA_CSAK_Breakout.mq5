@@ -14,8 +14,8 @@ input double InpSLLevel=-0.618;
 input int InpMaxSpreadPoints=0;
 input int InpDeviationPoints=20;
 input ulong InpMagic=501618;
-enum ENUM_FIBO_ANCHOR { FIBO_CANDLE=0, FIBO_SWING=1 };
-input ENUM_FIBO_ANCHOR InpFiboAnchor=FIBO_CANDLE;
+enum ENUM_FIBO_ANCHOR { FIBO_HIGH_LOW=0, FIBO_SWING=1, FIBO_BODY=2 };
+input ENUM_FIBO_ANCHOR InpFiboAnchor=FIBO_HIGH_LOW;
 input int InpSwingLookback=10;
 input bool InpDrawFibo=true;
 input bool InpUseTrailingStop=true;
@@ -55,6 +55,7 @@ bool GetFiboAnchors(const bool buy,const MqlRates &c,double &zero,double &one,da
  zero=buy?c.low:c.high;
  one=buy?c.high:c.low;
  zeroTime=c.time;
+ if(InpFiboAnchor==FIBO_BODY){ zero=c.open; one=c.close; }
  if(InpFiboAnchor==FIBO_SWING){
   MqlRates history[];
   if(CopyRates(_Symbol,InpTF,2,InpSwingLookback,history)!=InpSwingLookback) return false;
