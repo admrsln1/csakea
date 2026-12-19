@@ -1,5 +1,5 @@
 #property strict
-#property version "1.03"
+#property version "1.04"
 #include <Trade/Trade.mqh>
 CTrade trade;
 input ENUM_TIMEFRAMES InpTF=PERIOD_M15;
@@ -17,16 +17,24 @@ input ulong InpMagic=501618;
 enum ENUM_FIBO_ANCHOR { FIBO_HIGH_LOW=0, FIBO_SWING=1, FIBO_BODY=2 };
 input ENUM_FIBO_ANCHOR InpFiboAnchor=FIBO_HIGH_LOW;
 input int InpSwingLookback=10;
+enum ENUM_ENTRY_MODE { ENTRY_BREAKOUT=0, ENTRY_RETEST_MIDBB=1, ENTRY_RETEST_MA510=2, ENTRY_RETEST_FIBO=3 };
+input ENUM_ENTRY_MODE InpEntryMode=ENTRY_RETEST_MA510;
+input int InpMaxRetestBars=5;
+input bool InpRequireRejection=true;
 input bool InpDrawFibo=true;
 input bool InpUseTrailingStop=true;
 input int InpTrailingStart=1000;
 input int InpTrailingDistance=200;
 int bb=INVALID_HANDLE,h5=INVALID_HANDLE,h10=INVALID_HANDLE,l5=INVALID_HANDLE,l10=INVALID_HANDLE,ma=INVALID_HANDLE;
 datetime lastBar=0;
+bool pending=false,pendingBuy=false;
+int pendingAge=0;
+double pendingZero=0,pendingOne=0,pendingSL=0,pendingTP=0;
 double levels[9]={-0.618,-0.382,0.0,0.618,2.618,4.618,5.618,6.618,1.618};
 string names[9]={"Invalid! %$","Last Layer %$","Layer End %$","Layer Start %$","Break / Reject %$","EOC %$","EOC Lajak %$","Breakout %$","KYP %$"};
 string fibName;
 int OnInit(){
+ if(InpMaxRetestBars<1) return INIT_PARAMETERS_INCORRECT;
  if(InpFiboAnchor==FIBO_SWING && (InpSwingLookback<1 || InpSwingLookback>10000)) return INIT_PARAMETERS_INCORRECT;
  if(InpUseTrailingStop && (InpTrailingStart<=0 || InpTrailingDistance<=0 || InpTrailingDistance>=InpTrailingStart)) return INIT_PARAMETERS_INCORRECT;
  if(InpLot<=0 || InpBBPeriod<2 || InpMAPeriod<1 || InpBBDeviation<=0 || InpTPLevel<=1 || InpSLLevel>=0 || InpDeviationPoints<0 || InpMaxSpreadPoints<0) return INIT_PARAMETERS_INCORRECT;
@@ -105,27 +113,9 @@ void ManageTrailingStop(){
    Print("Trailing modify failed: ",ticket," ",rc," ",trade.ResultRetcodeDescription());
  }
 }
-void OnTick(){
- ManageTrailingStop();
- datetime now=iTime(_Symbol,InpTF,0); if(now==0 || now==lastBar) return;
- MqlRates r[]; ArraySetAsSeries(r,true); if(CopyRates(_Symbol,InpTF,0,2,r)!=2) return;
- double b1,h51,h101,l51,l101,m1;
- if(!Read(bb,1,b1)||!Read(h5,1,h51)||!Read(h10,1,h101)||!Read(l5,1,l51)||!Read(l10,1,l101)||!Read(ma,1,m1)) return;
- lastBar=now;
- if(HasPosition()) return;
- // Require the closed signal candle body to cross its own Mid BB.
- bool buyBreakout=r[1].open<b1 && r[1].close>b1;
- bool sellBreakout=r[1].open>b1 && r[1].close<b1;
- bool buy=buyBreakout && r[1].close>h51 && r[1].close>h101 && (!InpUseMA50 || r[1].close>m1);
- bool sell=sellBreakout && r[1].close<l51 && r[1].close<l101 && (!InpUseMA50 || r[1].close<m1);
- if(!buy && !sell) return;
- double zero,one; datetime zeroTime;
- if(!GetFiboAnchors(buy,r[1],zero,one,zeroTime)){ Print("Skipped: invalid Fibo anchors or insufficient swing history"); return; }
- DrawFibo(r[1].time,zeroTime,one,zero);
+void SubmitEntry(bool buy,double sl,double tp){
  MqlTick q; if(!SymbolInfoTick(_Symbol,q)) return;
  if(InpMaxSpreadPoints>0 && (q.ask-q.bid)/_Point>InpMaxSpreadPoints) return;
- double range=one-zero;
- double sl=RoundPrice(zero+range*InpSLLevel,!buy),tp=RoundPrice(zero+range*InpTPLevel,buy);
  double minDist=SymbolInfoInteger(_Symbol,SYMBOL_TRADE_STOPS_LEVEL)*_Point;
  if(buy ? (sl>=q.bid || tp<=q.ask || q.bid-sl<minDist || tp-q.bid<minDist) : (sl<=q.ask || tp>=q.bid || sl-q.ask<minDist || q.ask-tp<minDist)){ Print("Skipped: invalid SL/TP or gap"); return; }
  double step=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_STEP),vmin=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MIN),vmax=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MAX);
@@ -134,4 +124,72 @@ void OnTick(){
  uint rc=trade.ResultRetcode();
  if(!ok || (rc!=TRADE_RETCODE_DONE && rc!=TRADE_RETCODE_DONE_PARTIAL && rc!=TRADE_RETCODE_PLACED)) Print("Trade failed: ",rc," ",trade.ResultRetcodeDescription());
  else Print("CSAK request accepted: ",rc," SL=",sl," TP=",tp);
+}
+
+void CancelSetup(string reason){
+ if(pending) Print("Retest cancelled: ",reason);
+ pending=false;
+}
+// Check executable quote every tick; a target reached before entry invalidates the setup.
+void CheckPendingPrice(){
+ if(!pending) return;
+ MqlTick q; if(!SymbolInfoTick(_Symbol,q)) return;
+ if(pendingBuy?(q.bid<=pendingSL || q.bid>=pendingTP):(q.ask>=pendingSL || q.ask<=pendingTP))
+  CancelSetup("SL/TP reached before entry");
+}
+void OnTick(){
+ ManageTrailingStop();
+ CheckPendingPrice();
+ if(HasPosition()) CancelSetup("position exists");
+ datetime now=iTime(_Symbol,InpTF,0); if(now==0 || now==lastBar) return;
+ MqlRates r[]; ArraySetAsSeries(r,true); if(CopyRates(_Symbol,InpTF,0,2,r)!=2) return;
+ double b1,h51,h101,l51,l101,m1;
+ if(!Read(bb,1,b1)||!Read(h5,1,h51)||!Read(h10,1,h101)||!Read(l5,1,l51)||!Read(l10,1,l101)||!Read(ma,1,m1)) return;
+ lastBar=now;
+ if(HasPosition()) return;
+ bool buyRaw=r[1].open<b1 && r[1].close>b1 && r[1].close>h51 && r[1].close>h101;
+ bool sellRaw=r[1].open>b1 && r[1].close<b1 && r[1].close<l51 && r[1].close<l101;
+ bool buy=buyRaw && (!InpUseMA50 || r[1].close>m1);
+ bool sell=sellRaw && (!InpUseMA50 || r[1].close<m1);
+ if(pending){
+  pendingAge++;
+  if((pendingBuy?sellRaw:buyRaw) ||
+     (pendingBuy?(r[1].low<=pendingSL || r[1].high>=pendingTP):(r[1].high>=pendingSL || r[1].low<=pendingTP)))
+   CancelSetup("opposite CSAK or SL/TP touched");
+  else if(pendingAge>InpMaxRetestBars) CancelSetup("expired");
+  else {
+   double lo=0,hi=0;
+   if(InpEntryMode==ENTRY_RETEST_MIDBB){ lo=b1; hi=b1; }
+   else if(InpEntryMode==ENTRY_RETEST_MA510){
+    double a=pendingBuy?l51:h51,b=pendingBuy?l101:h101;
+    lo=MathMin(a,b); hi=MathMax(a,b);
+   } else {
+    double a=pendingZero+(pendingOne-pendingZero)*0.382;
+    double b=pendingZero+(pendingOne-pendingZero)*0.618;
+    lo=MathMin(a,b); hi=MathMax(a,b);
+   }
+   bool touched=r[1].low<=hi && r[1].high>=lo;
+   bool rejected=pendingBuy?(r[1].close>hi && r[1].close>r[1].open):(r[1].close<lo && r[1].close<r[1].open);
+   bool filterOK=!InpUseMA50 || (pendingBuy?r[1].close>m1:r[1].close<m1);
+   if(touched && (!InpRequireRejection || rejected) && filterOK){
+    bool direction=pendingBuy; double sl=pendingSL,tp=pendingTP;
+    pending=false;
+    SubmitEntry(direction,sl,tp);
+    return;
+   }
+   if(pendingAge>=InpMaxRetestBars) CancelSetup("expired");
+  }
+ }
+ // Keep an existing same-direction setup and its original anchors.
+ if(pending || (!buy && !sell)) return;
+ double zero,one; datetime zeroTime;
+ if(!GetFiboAnchors(buy,r[1],zero,one,zeroTime)){ Print("Skipped: invalid Fibo anchors or insufficient swing history"); return; }
+ DrawFibo(r[1].time,zeroTime,one,zero);
+ double range=one-zero;
+ double sl=RoundPrice(zero+range*InpSLLevel,!buy),tp=RoundPrice(zero+range*InpTPLevel,buy);
+ if(InpEntryMode==ENTRY_BREAKOUT){ SubmitEntry(buy,sl,tp); return; }
+ pending=true; pendingBuy=buy; pendingAge=0;
+ pendingZero=zero; pendingOne=one; pendingSL=sl; pendingTP=tp;
+ Print("Retest armed: ",buy?"BUY":"SELL"," SL=",sl," TP=",tp);
+ CheckPendingPrice();
 }
