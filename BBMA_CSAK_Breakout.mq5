@@ -1,5 +1,5 @@
 #property strict
-#property version "1.02"
+#property version "1.03"
 #include <Trade/Trade.mqh>
 CTrade trade;
 input ENUM_TIMEFRAMES InpTF=PERIOD_M15;
@@ -14,6 +14,9 @@ input double InpSLLevel=-0.618;
 input int InpMaxSpreadPoints=0;
 input int InpDeviationPoints=20;
 input ulong InpMagic=501618;
+enum ENUM_FIBO_ANCHOR { FIBO_CANDLE=0, FIBO_SWING=1 };
+input ENUM_FIBO_ANCHOR InpFiboAnchor=FIBO_CANDLE;
+input int InpSwingLookback=10;
 input bool InpDrawFibo=true;
 input bool InpUseTrailingStop=true;
 input int InpTrailingStart=1000;
@@ -24,6 +27,7 @@ double levels[9]={-0.618,-0.382,0.0,0.618,2.618,4.618,5.618,6.618,1.618};
 string names[9]={"Invalid! %$","Last Layer %$","Layer End %$","Layer Start %$","Break / Reject %$","EOC %$","EOC Lajak %$","Breakout %$","KYP %$"};
 string fibName;
 int OnInit(){
+ if(InpFiboAnchor==FIBO_SWING && (InpSwingLookback<1 || InpSwingLookback>10000)) return INIT_PARAMETERS_INCORRECT;
  if(InpUseTrailingStop && (InpTrailingStart<=0 || InpTrailingDistance<=0 || InpTrailingDistance>=InpTrailingStart)) return INIT_PARAMETERS_INCORRECT;
  if(InpLot<=0 || InpBBPeriod<2 || InpMAPeriod<1 || InpBBDeviation<=0 || InpTPLevel<=1 || InpSLLevel>=0 || InpDeviationPoints<0 || InpMaxSpreadPoints<0) return INIT_PARAMETERS_INCORRECT;
  bb=iBands(_Symbol,InpTF,InpBBPeriod,0,InpBBDeviation,PRICE_CLOSE);
@@ -46,10 +50,25 @@ bool HasPosition(){ // Block any position on this symbol, including manual posit
  for(int i=PositionsTotal()-1;i>=0;i--){ ulong ticket=PositionGetTicket(i); if(ticket!=0 && PositionGetString(POSITION_SYMBOL)==_Symbol) return true; } return false;
 }
 double RoundPrice(double p,bool up){ double tick=SymbolInfoDouble(_Symbol,SYMBOL_TRADE_TICK_SIZE); if(tick<=0) tick=_Point; return NormalizeDouble((up?MathCeil(p/tick-1e-9):MathFloor(p/tick+1e-9))*tick,_Digits); }
-void DrawFibo(MqlRates &c,datetime next){
+// Swing mode uses the extreme of the signal candle and N preceding closed candles.
+bool GetFiboAnchors(const bool buy,const MqlRates &c,double &zero,double &one,datetime &zeroTime){
+ zero=buy?c.low:c.high;
+ one=buy?c.high:c.low;
+ zeroTime=c.time;
+ if(InpFiboAnchor==FIBO_SWING){
+  MqlRates history[];
+  if(CopyRates(_Symbol,InpTF,2,InpSwingLookback,history)!=InpSwingLookback) return false;
+  for(int i=0;i<ArraySize(history);i++){
+   double p=buy?history[i].low:history[i].high;
+   if(buy?p<zero:p>zero){ zero=p; zeroTime=history[i].time; }
+  }
+ }
+ return MathIsValidNumber(zero) && MathIsValidNumber(one) && (buy?one>zero:one<zero);
+}
+void DrawFibo(datetime oneTime,datetime zeroTime,double one,double zero){
  if(!InpDrawFibo) return;
  ObjectDelete(0,fibName);
- if(!ObjectCreate(0,fibName,OBJ_FIBO,0,c.time,c.close,next,c.open)) return;
+ if(!ObjectCreate(0,fibName,OBJ_FIBO,0,oneTime,one,zeroTime,zero)) return;
  ObjectSetInteger(0,fibName,OBJPROP_LEVELS,9);
  for(int i=0;i<9;i++){ ObjectSetDouble(0,fibName,OBJPROP_LEVELVALUE,i,levels[i]); ObjectSetString(0,fibName,OBJPROP_LEVELTEXT,i,names[i]); ObjectSetInteger(0,fibName,OBJPROP_LEVELCOLOR,i,i==0?clrTomato:(i==8?clrLimeGreen:clrSilver)); }
  ObjectSetInteger(0,fibName,OBJPROP_RAY_RIGHT,true); ChartRedraw();
@@ -99,11 +118,13 @@ void OnTick(){
  bool buy=buyBreakout && r[1].close>h51 && r[1].close>h101 && (!InpUseMA50 || r[1].close>m1);
  bool sell=sellBreakout && r[1].close<l51 && r[1].close<l101 && (!InpUseMA50 || r[1].close<m1);
  if(!buy && !sell) return;
- DrawFibo(r[1],now);
+ double zero,one; datetime zeroTime;
+ if(!GetFiboAnchors(buy,r[1],zero,one,zeroTime)){ Print("Skipped: invalid Fibo anchors or insufficient swing history"); return; }
+ DrawFibo(r[1].time,zeroTime,one,zero);
  MqlTick q; if(!SymbolInfoTick(_Symbol,q)) return;
  if(InpMaxSpreadPoints>0 && (q.ask-q.bid)/_Point>InpMaxSpreadPoints) return;
- double body=r[1].close-r[1].open;
- double sl=RoundPrice(r[1].open+body*InpSLLevel,!buy),tp=RoundPrice(r[1].open+body*InpTPLevel,buy);
+ double range=one-zero;
+ double sl=RoundPrice(zero+range*InpSLLevel,!buy),tp=RoundPrice(zero+range*InpTPLevel,buy);
  double minDist=SymbolInfoInteger(_Symbol,SYMBOL_TRADE_STOPS_LEVEL)*_Point;
  if(buy ? (sl>=q.bid || tp<=q.ask || q.bid-sl<minDist || tp-q.bid<minDist) : (sl<=q.ask || tp>=q.bid || sl-q.ask<minDist || q.ask-tp<minDist)){ Print("Skipped: invalid SL/TP or gap"); return; }
  double step=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_STEP),vmin=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MIN),vmax=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MAX);
