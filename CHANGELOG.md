@@ -1,7 +1,7 @@
 # Changelog
 
 ## v1.03
-- Replace body anchors with two selectable modes: full CSAK candle high/low (default), or swing extreme to CSAK directional wick.
+- Three selectable modes: full CSAK candle high/low (default), swing extreme to CSAK directional wick, or original candle body (open/close).
 - Swing uses signal candle plus 10 preceding closed candles by default (configurable); no future bars or pivot confirmation.
 - Chart Fibonacci and order TP/SL share the same anchors. KYP 1.618 and Invalid -0.618 unchanged.
 - Entry and trailing rules unchanged. Compilation/backtest pending.
@@ -22,3 +22,5 @@
 
 ## v1.00
 - Original supplied source archived under versions/.
+
+ v1.03 revision: added FIBO_BODY=2; retained numeric settings 0=high/low and 1=swing for compatibility. Compile/backtest pending.
