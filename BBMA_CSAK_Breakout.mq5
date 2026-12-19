@@ -1,5 +1,5 @@
 #property strict
-#property version "1.01"
+#property version "1.02"
 #include <Trade/Trade.mqh>
 CTrade trade;
 input ENUM_TIMEFRAMES InpTF=PERIOD_M15;
@@ -15,12 +15,16 @@ input int InpMaxSpreadPoints=0;
 input int InpDeviationPoints=20;
 input ulong InpMagic=501618;
 input bool InpDrawFibo=true;
+input bool InpUseTrailingStop=true;
+input int InpTrailingStart=1000;
+input int InpTrailingDistance=200;
 int bb=INVALID_HANDLE,h5=INVALID_HANDLE,h10=INVALID_HANDLE,l5=INVALID_HANDLE,l10=INVALID_HANDLE,ma=INVALID_HANDLE;
 datetime lastBar=0;
 double levels[9]={-0.618,-0.382,0.0,0.618,2.618,4.618,5.618,6.618,1.618};
 string names[9]={"Invalid! %$","Last Layer %$","Layer End %$","Layer Start %$","Break / Reject %$","EOC %$","EOC Lajak %$","Breakout %$","KYP %$"};
 string fibName;
 int OnInit(){
+ if(InpUseTrailingStop && (InpTrailingStart<=0 || InpTrailingDistance<=0 || InpTrailingDistance>=InpTrailingStart)) return INIT_PARAMETERS_INCORRECT;
  if(InpLot<=0 || InpBBPeriod<2 || InpMAPeriod<1 || InpBBDeviation<=0 || InpTPLevel<=1 || InpSLLevel>=0 || InpDeviationPoints<0 || InpMaxSpreadPoints<0) return INIT_PARAMETERS_INCORRECT;
  bb=iBands(_Symbol,InpTF,InpBBPeriod,0,InpBBDeviation,PRICE_CLOSE);
  h5=iMA(_Symbol,InpTF,5,0,MODE_LWMA,PRICE_HIGH);
@@ -50,7 +54,39 @@ void DrawFibo(MqlRates &c,datetime next){
  for(int i=0;i<9;i++){ ObjectSetDouble(0,fibName,OBJPROP_LEVELVALUE,i,levels[i]); ObjectSetString(0,fibName,OBJPROP_LEVELTEXT,i,names[i]); ObjectSetInteger(0,fibName,OBJPROP_LEVELCOLOR,i,i==0?clrTomato:(i==8?clrLimeGreen:clrSilver)); }
  ObjectSetInteger(0,fibName,OBJPROP_RAY_RIGHT,true); ChartRedraw();
 }
+// Manage only positions belonging to this EA, on every tick.
+void ManageTrailingStop(){
+ if(!InpUseTrailingStop) return;
+ MqlTick q; if(!SymbolInfoTick(_Symbol,q)) return;
+ double tick=SymbolInfoDouble(_Symbol,SYMBOL_TRADE_TICK_SIZE);
+ if(tick<=0) tick=_Point;
+ double stops=SymbolInfoInteger(_Symbol,SYMBOL_TRADE_STOPS_LEVEL)*_Point;
+ double freeze=SymbolInfoInteger(_Symbol,SYMBOL_TRADE_FREEZE_LEVEL)*_Point;
+ for(int i=PositionsTotal()-1;i>=0;i--){
+  ulong ticket=PositionGetTicket(i);
+  if(ticket==0 || PositionGetString(POSITION_SYMBOL)!=_Symbol ||
+     (ulong)PositionGetInteger(POSITION_MAGIC)!=InpMagic) continue;
+  bool buy=PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY;
+  double open=PositionGetDouble(POSITION_PRICE_OPEN);
+  double oldSL=PositionGetDouble(POSITION_SL),tp=PositionGetDouble(POSITION_TP);
+  double price=buy?q.bid:q.ask;
+  double profit=(buy?price-open:open-price)/_Point;
+  if(profit+1e-7<InpTrailingStart) continue;
+  double sl=RoundPrice(price+(buy?-1:1)*InpTrailingDistance*_Point,!buy);
+  double distance=buy?price-sl:sl-price;
+  if(distance<stops || distance<=freeze || distance<=0) continue;
+  if(oldSL>0 && (buy?price-oldSL:oldSL-price)<=freeze) continue;
+  if(oldSL>0 && (buy?sl-oldSL:oldSL-sl)<tick*0.5) continue;
+  if(buy?sl<=open:sl>=open) continue;
+  if(tp>0 && (buy?sl>=tp:sl<=tp)) continue;
+  bool ok=trade.PositionModify(ticket,sl,tp);
+  uint rc=trade.ResultRetcode();
+  if(!ok || rc!=TRADE_RETCODE_DONE)
+   Print("Trailing modify failed: ",ticket," ",rc," ",trade.ResultRetcodeDescription());
+ }
+}
 void OnTick(){
+ ManageTrailingStop();
  datetime now=iTime(_Symbol,InpTF,0); if(now==0 || now==lastBar) return;
  MqlRates r[]; ArraySetAsSeries(r,true); if(CopyRates(_Symbol,InpTF,0,2,r)!=2) return;
  double b1,h51,h101,l51,l101,m1;
