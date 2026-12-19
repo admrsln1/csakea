@@ -1,3 +1,10 @@
+## v1.04 — Retest entry
+- Four entry modes: breakout, Mid BB, MA5/10 (default), Fibonacci 0.382–0.618.
+- Retest uses subsequent closed candles, maximum 5 by default; optional rejection requires directional body and close beyond zone.
+- Original Fibonacci anchors and SL/TP locked; MA50 rechecked on retest close. Cancel on opposite raw CSAK, SL/TP touch, expiry or existing position.
+- One market-order attempt on next bar; pending setup is in memory only and resets on restart. No intrabar touch entry.
+- Compilation and backtest pending.
+
 # Changelog
 
 ## v1.03
